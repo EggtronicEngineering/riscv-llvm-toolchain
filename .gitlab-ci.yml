@@ -104,6 +104,36 @@ clone_tc:
   variables:
     RELEASE_NAME: ""
     ZIP_NAME: ""
+    # The three build jobs run concurrently on the same runner host (16 cores, 30 GiB RAM).
+    # Ninja's default parallelism (nproc+2 per job, 54 compilers in total) exhausts RAM and
+    # freezes the host, so cap compile and link concurrency per job via LLVM's Ninja job pools.
+    # 3 jobs x 5 compiles = 15 compilers, which already saturates the 16 cores.
+    PARALLEL_COMPILE_JOBS: "5"
+    PARALLEL_LINK_JOBS: "2"
+    # Components built and shipped in the release (LLVM distribution flow).
+    # - clang and lld also install their aliases (clang++, clang-cpp, ld.lld, ...).
+    # - llvm-ranlib, llvm-strip, llvm-readelf and llvm-addr2line are symlinks to
+    #   llvm-ar, llvm-objcopy, llvm-readobj and llvm-symbolizer, which are listed too.
+    # - clang-resource-headers installs the compiler builtin headers (stdint.h,
+    #   riscv_*.h, ...) into lib/clang/<version>/include.
+    DISTRIBUTION_COMPONENTS: >-
+      clang
+      clang-resource-headers
+      lld
+      llvm-ar
+      llvm-ranlib
+      llvm-nm
+      llvm-objcopy
+      llvm-strip
+      llvm-objdump
+      llvm-size
+      llvm-readobj
+      llvm-readelf
+      llvm-symbolizer
+      llvm-addr2line
+      llvm-cov
+      llvm-profdata
+      clang-format
   <<: *semver_tag_rules
   script:
     - cd llvm-project
@@ -122,10 +152,14 @@ clone_tc:
         -DLLVM_INCLUDE_BENCHMARKS=OFF \
         -DLLVM_ENABLE_TERMINFO=OFF \
         -DLLVM_ENABLE_ZSTD=OFF \
+        -DLLVM_PARALLEL_COMPILE_JOBS=${PARALLEL_COMPILE_JOBS} \
+        -DLLVM_PARALLEL_LINK_JOBS=${PARALLEL_LINK_JOBS} \
+        -DLLVM_DISTRIBUTION_COMPONENTS="$(echo ${DISTRIBUTION_COMPONENTS} | tr ' ' ';')" \
         ${CMAKE_EXTRA_FLAGS} \
         ../llvm
-    - ninja clang lld clang-format llvm-ar llvm-nm llvm-objdump llvm-strip llvm-cov
-    - ninja install
+    # Build and install only the distribution components (not the whole LLVM tree)
+    - ninja distribution
+    - ninja install-distribution
     # Copy LICENSE and CONTRIBUTING
     - cd ..
     - cp ./LICENSE* ./CONTRIBUTING* "${CI_PROJECT_DIR}/$RELEASE_NAME/" 2>/dev/null || true
@@ -222,7 +256,7 @@ release:
   image: $RELEASE_IMAGE
   variables:
     GIT_STRATEGY: none
-    RELEASE_TITLE: "RiscV GNU Toolchain ${CI_COMMIT_TAG} (from PULP)"
+    RELEASE_TITLE: "RiscV LLVM Toolchain ${CI_COMMIT_TAG}"
   <<: *semver_tag_rules
   script:
     - |
